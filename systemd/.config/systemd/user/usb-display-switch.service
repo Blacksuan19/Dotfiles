@@ -1,0 +1,15 @@
+[Unit]
+Description=USB-triggered monitor and laptop display switching
+PartOf=graphical-session.target
+After=plasma-kded6.service
+ConditionPathExists=%E/usb-display-switch.env
+
+[Service]
+Type=simple
+EnvironmentFile=%E/usb-display-switch.env
+ExecStart=/usr/bin/python3 "%h/.local/bin/usb-display-switch.py"
+Restart=on-failure
+RestartSec=5
+
+[Install]
+WantedBy=graphical-session.target
