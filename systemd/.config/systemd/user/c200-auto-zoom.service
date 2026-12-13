@@ -1,0 +1,14 @@
+[Unit]
+Description=Restore Anker C200 zoom for PipeWire and direct V4L2 capture
+After=pipewire.service
+ConditionPathExists=%E/c200-auto-zoom.env
+
+[Service]
+Type=simple
+EnvironmentFile=%E/c200-auto-zoom.env
+ExecStart=/usr/bin/python3 %h/.local/bin/c200-auto-zoom
+Restart=always
+RestartSec=3
+
+[Install]
+WantedBy=default.target

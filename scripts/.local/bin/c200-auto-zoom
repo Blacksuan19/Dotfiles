@@ -1,0 +1,241 @@
+#!/usr/bin/python3
+import codecs
+import ctypes
+import json
+import os
+from pathlib import Path
+import selectors
+import struct
+import subprocess
+import time
+
+
+DEVICE = os.environ.get("C200_DEVICE")
+TARGET_ZOOM = 150
+
+
+class CameraMonitor:
+    def __init__(self):
+        self.nodes = {}
+        self.pending = {}
+
+    def update(self, events):
+        for event in events:
+            node_id = event["id"]
+            if "info" in event and event["info"] is None:
+                self.nodes.pop(node_id, None)
+                self.pending.pop(node_id, None)
+                continue
+            if event.get("type") != "PipeWire:Interface:Node" and node_id not in self.nodes:
+                continue
+            node = self.nodes.setdefault(node_id, {"props": {}, "state": None})
+            info = event.get("info") or {}
+            previous_state = node["state"]
+            node["props"].update(info.get("props") or {})
+            node["state"] = info.get("state", previous_state)
+            device_path = node["props"].get("api.v4l2.path")
+            is_target = (
+                node["props"].get("media.class") == "Video/Source"
+                and device_path
+                and os.path.realpath(device_path) == os.path.realpath(DEVICE)
+            )
+            if not is_target or node["state"] != "running":
+                self.pending.pop(node_id, None)
+            elif previous_state != "running":
+                self.pending[node_id] = time.monotonic() + 0.5
+                print("C200 capture started; scheduling zoom reset", flush=True)
+
+    def apply_due(self):
+        for node_id, deadline in list(self.pending.items()):
+            if time.monotonic() < deadline:
+                continue
+            del self.pending[node_id]
+            try:
+                for zoom in (TARGET_ZOOM + 10, TARGET_ZOOM):
+                    subprocess.run(
+                        ["/usr/bin/v4l2-ctl", "--device", DEVICE, f"--set-ctrl=zoom_absolute={zoom}"],
+                        check=True,
+                        timeout=3,
+                        capture_output=True,
+                        text=True,
+                    )
+                    if zoom != TARGET_ZOOM:
+                        time.sleep(0.3)
+                print(f"Applied C200 zoom {TARGET_ZOOM + 10} -> {TARGET_ZOOM}", flush=True)
+            except (subprocess.SubprocessError, OSError) as error:
+                print(f"Zoom reset failed: {error}; {getattr(error, 'stderr', '')}", flush=True)
+
+
+class DirectCaptureMonitor:
+    def __init__(self, monitor):
+        self.monitor = monitor
+        self.active = {}
+        self.candidates = set()
+        self.discover = False
+        self.next_check = None
+        self.check_until = 0
+
+    def notify(self):
+        self.discover = True
+        self.next_check = time.monotonic()
+        self.check_until = self.next_check + 5
+
+    def scan(self):
+        active = {}
+        if self.discover and os.path.exists(DEVICE):
+            self.discover = False
+            try:
+                result = subprocess.run(
+                    ["/usr/bin/fuser", DEVICE],
+                    capture_output=True,
+                    text=True,
+                    timeout=2,
+                )
+            except (subprocess.SubprocessError, OSError) as error:
+                print(f"Direct capture scan failed: {error}", flush=True)
+                self.next_check = None
+                return
+            self.candidates = {process_id for process_id in result.stdout.split() if process_id.isdigit()}
+        if os.path.exists(DEVICE):
+            device_path = os.path.realpath(DEVICE)
+            for process_id in list(self.candidates):
+                try:
+                    process = Path("/proc") / process_id
+                    name = (process / "comm").read_text().strip()
+                    if name == "pipewire":
+                        self.candidates.discard(process_id)
+                        continue
+                    mappings = []
+                    for line in (process / "maps").read_text().splitlines():
+                        fields = line.split(maxsplit=5)
+                        if len(fields) == 6 and fields[5] == device_path:
+                            mappings.append(fields[0])
+                    if mappings:
+                        active[process_id] = (name, tuple(mappings))
+                except OSError:
+                    self.candidates.discard(process_id)
+                    continue
+        else:
+            self.candidates.clear()
+        self.update(active)
+        self.next_check = None
+        if self.candidates and time.monotonic() < self.check_until:
+            self.next_check = time.monotonic() + 0.25
+
+    def update(self, active):
+        for process_id in self.active.keys() - active.keys():
+            self.monitor.pending.pop(f"direct:{process_id}", None)
+        for process_id, signature in active.items():
+            if self.active.get(process_id) != signature:
+                self.monitor.pending[f"direct:{process_id}"] = time.monotonic() + 0.5
+                print(f"Direct C200 buffers detected: {signature[0]} (PID {process_id}); scheduling zoom reset", flush=True)
+        self.active = active
+
+
+class DeviceEvents:
+    OPEN_CLOSE = 0x20 | 0x08 | 0x10
+    DIRECTORY_CHANGES = 0x100 | 0x200 | 0x40 | 0x80 | 0x04
+    INVALIDATED = 0x400 | 0x800 | 0x8000
+    OVERFLOW = 0x4000
+
+    def __init__(self):
+        self.libc = ctypes.CDLL(None, use_errno=True)
+        self.libc.inotify_init1.argtypes = [ctypes.c_int]
+        self.libc.inotify_add_watch.argtypes = [ctypes.c_int, ctypes.c_char_p, ctypes.c_uint32]
+        self.fd = self.libc.inotify_init1(os.O_NONBLOCK | os.O_CLOEXEC)
+        if self.fd < 0:
+            raise OSError(ctypes.get_errno(), "inotify_init1 failed")
+        self.device_watch = None
+        self.directory_watch = self.add_watch("/dev", self.DIRECTORY_CHANGES)
+        self.links_watch = None
+        self.refresh()
+
+    def add_watch(self, path, mask):
+        watch = self.libc.inotify_add_watch(self.fd, os.fsencode(path), mask)
+        if watch < 0:
+            raise OSError(ctypes.get_errno(), f"Cannot watch {path}")
+        return watch
+
+    def refresh(self):
+        if self.links_watch is None and os.path.isdir(os.path.dirname(DEVICE)):
+            self.links_watch = self.add_watch(os.path.dirname(DEVICE), self.DIRECTORY_CHANGES)
+        if self.device_watch is None and os.path.exists(DEVICE):
+            self.device_watch = self.add_watch(DEVICE, self.OPEN_CLOSE | (self.INVALIDATED & ~0x8000))
+
+    def read(self):
+        relevant = False
+        while True:
+            try:
+                data = os.read(self.fd, 65536)
+            except BlockingIOError:
+                break
+            offset = 0
+            while offset < len(data):
+                watch, mask, cookie, length = struct.unpack_from("iIII", data, offset)
+                name = os.fsdecode(data[offset + 16:offset + 16 + length].rstrip(b"\0"))
+                offset += 16 + length
+                if mask & self.OVERFLOW:
+                    relevant = True
+                elif watch == self.device_watch:
+                    relevant = True
+                    if mask & self.INVALIDATED:
+                        self.device_watch = None
+                elif watch == self.links_watch:
+                    if mask & self.INVALIDATED:
+                        self.links_watch = None
+                    relevant = relevant or name == os.path.basename(DEVICE)
+                elif watch == self.directory_watch:
+                    relevant = relevant or name.startswith("video") or name == "v4l"
+        self.refresh()
+        return relevant
+
+
+def main():
+    if not DEVICE:
+        raise SystemExit("Set C200_DEVICE to the camera's stable /dev/v4l/by-id path.")
+    monitor = CameraMonitor()
+    direct_monitor = DirectCaptureMonitor(monitor)
+    device_events = DeviceEvents()
+    direct_monitor.notify()
+    decoder = json.JSONDecoder()
+    text_decoder = codecs.getincrementaldecoder("utf-8")()
+    buffer = ""
+    print("Watching PipeWire and inotify for C200 capture starts (no periodic process scans)", flush=True)
+    with subprocess.Popen(["/usr/bin/pw-dump", "--monitor", "--no-colors"], stdout=subprocess.PIPE) as process:
+        try:
+            with selectors.DefaultSelector() as selector:
+                selector.register(process.stdout, selectors.EVENT_READ, "pipewire")
+                selector.register(device_events.fd, selectors.EVENT_READ, "device")
+                while True:
+                    deadlines = list(monitor.pending.values())
+                    if direct_monitor.next_check is not None:
+                        deadlines.append(direct_monitor.next_check)
+                    timeout = max(0, min(deadlines) - time.monotonic()) if deadlines else None
+                    for ready, flags in selector.select(timeout):
+                        if ready.data == "device":
+                            if device_events.read():
+                                direct_monitor.notify()
+                            continue
+                        chunk = os.read(process.stdout.fileno(), 65536)
+                        if not chunk:
+                            raise RuntimeError("PipeWire monitor disconnected")
+                        buffer += text_decoder.decode(chunk)
+                        while buffer.strip():
+                            buffer = buffer.lstrip()
+                            try:
+                                events, end = decoder.raw_decode(buffer)
+                            except json.JSONDecodeError:
+                                break
+                            monitor.update(events)
+                            buffer = buffer[end:]
+                    if direct_monitor.next_check is not None and time.monotonic() >= direct_monitor.next_check:
+                        direct_monitor.scan()
+                    monitor.apply_due()
+        finally:
+            os.close(device_events.fd)
+            process.terminate()
+            process.wait(timeout=5)
+
+
+if __name__ == "__main__":
+    main()
