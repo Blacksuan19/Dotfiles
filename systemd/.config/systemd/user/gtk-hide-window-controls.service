@@ -1,0 +1,11 @@
+[Unit]
+Description=Keep GTK window controls hidden after Plasma theme changes
+PartOf=graphical-session.target
+After=plasma-kded6.service
+
+[Service]
+Type=simple
+ExecStart=/usr/bin/python3 %h/.local/bin/gtk-hide-window-controls
+
+[Install]
+WantedBy=graphical-session.target

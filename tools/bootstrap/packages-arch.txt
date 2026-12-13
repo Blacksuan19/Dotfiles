@@ -10,6 +10,10 @@ duf
 dust
 ttf-jetbrains-mono-nerd
 fastfetch
+python
+python-gobject
+gsettings-desktop-schemas
+psmisc
 
 # Apps
 ghostty

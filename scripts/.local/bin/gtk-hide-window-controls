@@ -1,0 +1,104 @@
+#!/usr/bin/python3
+"""Keep GTK-only controls hidden without disabling Plasma's theme synchronization.
+
+KDE reapplies KWin's layout to GTK after global-theme changes and at login.
+Watch settings directories (including atomic replacements) and GSettings;
+coalesce writes for 150 ms, then change only the decoration-layout values.
+Monitors remain active throughout KDE's updates, with no polling.
+Disable gtk-hide-window-controls.service to stop enforcement.
+"""
+
+import os
+from pathlib import Path
+import re
+import subprocess
+
+from gi.repository import Gio, GLib
+
+
+config = Path(os.environ.get("XDG_CONFIG_HOME", Path.home() / ".config"))
+
+
+def set_line(path, pattern, replacement, section=None):
+    text = path.read_text() if path.exists() else ""
+    updated, count = re.subn(pattern, lambda _: replacement, text, flags=re.MULTILINE)
+    if not count:
+        if section and f"[{section}]" in text.splitlines():
+            updated = text.replace(f"[{section}]", f"[{section}]\n{replacement}", 1)
+        else:
+            updated = text + ("\n" if text and not text.endswith("\n") else "")
+            if section:
+                updated += f"[{section}]\n"
+            updated += replacement + "\n"
+    if updated == text:
+        return False
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(updated)
+    return True
+
+
+settings = Gio.Settings.new("org.gnome.desktop.wm.preferences")
+
+
+def apply_layout():
+    for version in ("3.0", "4.0"):
+        set_line(
+            config / f"gtk-{version}" / "settings.ini",
+            r"^gtk-decoration-layout[ \t]*=.*$",
+            "gtk-decoration-layout=:",
+            section="Settings",
+        )
+
+    xsettings_changed = set_line(
+        config / "xsettingsd" / "xsettingsd.conf",
+        r"^Gtk/DecorationLayout[ \t]+.*$",
+        'Gtk/DecorationLayout ":"',
+    )
+    if settings.get_string("button-layout") != ":":
+        settings.set_string("button-layout", ":")
+        Gio.Settings.sync()
+
+    if xsettings_changed:
+        # xsettingsd is optional; pkill returns 1 when no instance is running.
+        result = subprocess.run(
+            ["pkill", "-HUP", "--euid", str(os.geteuid()), "--exact", "xsettingsd"],
+            check=False,
+        )
+        if result.returncode not in (0, 1):
+            result.check_returncode()
+
+
+pending = 0
+
+
+def apply_pending():
+    global pending
+    pending = 0
+    apply_layout()
+    return GLib.SOURCE_REMOVE
+
+
+def queue_update(*_):
+    global pending
+    if pending:
+        GLib.source_remove(pending)
+    pending = GLib.timeout_add(150, apply_pending)
+
+
+def on_file_changed(monitor, file, other_file, event, name):
+    if file.get_basename() == name or (other_file and other_file.get_basename() == name):
+        queue_update()
+
+
+monitors = []
+for directory, name in (("gtk-3.0", "settings.ini"), ("gtk-4.0", "settings.ini"),
+                        ("xsettingsd", "xsettingsd.conf")):
+    path = config / directory
+    path.mkdir(parents=True, exist_ok=True)
+    monitor = Gio.File.new_for_path(str(path)).monitor_directory(Gio.FileMonitorFlags.WATCH_MOVES, None)
+    monitor.connect("changed", on_file_changed, name)
+    monitors.append(monitor)
+
+settings.connect("changed::button-layout", queue_update)
+apply_layout()
+GLib.MainLoop().run()

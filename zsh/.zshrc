@@ -27,9 +27,5 @@ fi
 # setup vscode zsh integration
 [[ "$TERM_PROGRAM" == "vscode" ]] && . "$(code --locate-shell-integration-path zsh)"
 
-
-# hide gtk window controls
-gsettings set org.gnome.desktop.wm.preferences button-layout ':'
-
 # setup nvm
 source /usr/share/nvm/init-nvm.sh
