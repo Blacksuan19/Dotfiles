@@ -18,3 +18,11 @@ export FZF_DEFAULT_COMMAND='rg --files --hidden""'
 
 # disable python env prompt
 export VIRTUAL_ENV_DISABLE_PROMPT=1
+
+# Use the SOCKS5 proxy only on hosts where its user service is running.
+if [[ -z ${all_proxy:-${ALL_PROXY:-}} ]] && systemctl --user is-active --quiet socks-fallback-proxy.service 2>/dev/null; then
+    export all_proxy=socks5h://127.0.0.1:1080
+    export ALL_PROXY="$all_proxy"
+    export no_proxy="${no_proxy:-${NO_PROXY:-localhost,127.0.0.0/8,::1,.local,10.0.0.0/8,172.16.0.0/12,192.168.0.0/16}}"
+    export NO_PROXY="$no_proxy"
+fi

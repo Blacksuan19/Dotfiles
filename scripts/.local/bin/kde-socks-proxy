@@ -1,0 +1,22 @@
+#!/usr/bin/env bash
+set -euo pipefail
+
+if ! systemctl --user is-active --quiet socks-fallback-proxy.service; then
+    echo 'Start socks-fallback-proxy.service before configuring KDE.' >&2
+    exit 1
+fi
+
+write_proxy() {
+    kwriteconfig6 --file kioslaverc --group 'Proxy Settings' --key "$1" "$2"
+}
+
+for key in httpProxy httpsProxy ftpProxy socksProxy; do
+    write_proxy "$key" 'socks5://127.0.0.1 1080'
+done
+write_proxy NoProxyFor 'localhost,127.0.0.0/8,::1,.local,10.0.0.0/8,172.16.0.0/12,192.168.0.0/16'
+write_proxy ReversedException false
+write_proxy ProxyType 1
+
+if [[ -n ${DBUS_SESSION_BUS_ADDRESS:-} ]]; then
+    dbus-send --session --type=signal /KIO/Scheduler org.kde.KIO.Scheduler.reparseSlaveConfiguration string:''
+fi

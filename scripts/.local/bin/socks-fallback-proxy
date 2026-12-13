@@ -1,0 +1,133 @@
+#!/usr/bin/env python3
+import argparse
+import asyncio
+from functools import partial
+import socket
+import sys
+
+
+async def reply(writer, code, sock=None):
+    if sock is None:
+        endpoint = b"\x01" + bytes(6)
+    else:
+        host, port, *_ = sock.getsockname()
+        family = sock.family
+        kind = b"\x01" if family == socket.AF_INET else b"\x04"
+        endpoint = kind + socket.inet_pton(family, host.split("%", 1)[0]) + port.to_bytes(2, "big")
+    writer.write(bytes((5, code, 0)) + endpoint)
+    await writer.drain()
+
+
+async def negotiate(reader, writer):
+    version, count = await reader.readexactly(2)
+    if version != 5:
+        return None
+    methods = await reader.readexactly(count)
+    writer.write(b"\x05\x00" if 0 in methods else b"\x05\xff")
+    await writer.drain()
+    if 0 not in methods:
+        return None
+
+    version, command, reserved, kind = await reader.readexactly(4)
+    if version != 5 or reserved:
+        await reply(writer, 1)
+        return None
+    if command != 1:  # TCP CONNECT only.
+        await reply(writer, 7)
+        return None
+    if kind == 1:
+        host = socket.inet_ntop(socket.AF_INET, await reader.readexactly(4))
+    elif kind == 4:
+        host = socket.inet_ntop(socket.AF_INET6, await reader.readexactly(16))
+    elif kind == 3:
+        size = (await reader.readexactly(1))[0]
+        host = (await reader.readexactly(size)).decode("ascii")
+    else:
+        await reply(writer, 8)
+        return None
+    return host, int.from_bytes(await reader.readexactly(2), "big")
+
+
+async def dial(addresses, interface):
+    loop = asyncio.get_running_loop()
+    last_error = OSError("no usable address")
+    async with asyncio.timeout(3):
+        for family, kind, protocol, _, address in addresses:
+            sock = socket.socket(family, kind, protocol)
+            connected = False
+            try:
+                sock.setblocking(False)
+                sock.setsockopt(socket.SOL_SOCKET, socket.SO_BINDTODEVICE, interface)
+                await loop.sock_connect(sock, address)
+                connected = True
+                return sock
+            except OSError as error:
+                last_error = error
+            finally:
+                if not connected:
+                    sock.close()
+    raise last_error
+
+
+async def pipe(reader, writer):
+    while data := await reader.read(65536):
+        writer.write(data)
+        await writer.drain()
+    writer.write_eof()
+
+
+async def handle(reader, writer, *, primary, direct):
+    sock = upstream = None
+    try:
+        async with asyncio.timeout(10):
+            target = await negotiate(reader, writer)
+        if target is None:
+            return
+        host, port = target
+        loop = asyncio.get_running_loop()
+        try:
+            addresses = await loop.getaddrinfo(host, port, type=socket.SOCK_STREAM)
+            try:
+                sock = await dial(addresses, primary)
+            except OSError:
+                sock = await dial(addresses, direct)
+                print(f"Direct fallback: {host!r}:{port} via {direct.decode()}", file=sys.stderr, flush=True)
+        except OSError:
+            await reply(writer, 4)
+            return
+
+        source, upstream = await asyncio.open_connection(sock=sock)
+        await reply(writer, 0, sock)
+        # No retries after confirming CONNECT or forwarding application bytes.
+        try:
+            async with asyncio.TaskGroup() as group:
+                group.create_task(pipe(reader, upstream))
+                group.create_task(pipe(source, writer))
+        except* OSError:
+            pass
+    except (EOFError, OSError, UnicodeError):
+        pass
+    finally:
+        writer.close()
+        if upstream is not None:
+            upstream.close()
+        elif sock is not None:
+            sock.close()
+
+
+async def serve(args):
+    handler = partial(handle, primary=args.primary.encode(), direct=args.direct.encode())
+    async with await asyncio.start_server(handler, "127.0.0.1", args.port) as server:
+        print(f"SOCKS5 at 127.0.0.1:{args.port}: {args.primary} first, {args.direct} on TCP failure", flush=True)
+        await server.serve_forever()
+
+
+if __name__ == "__main__":
+    parser = argparse.ArgumentParser(description="Loopback SOCKS5 proxy with per-connection TCP failover")
+    parser.add_argument("--primary", default="tailscale0")
+    parser.add_argument("--direct", default="wlan0")
+    parser.add_argument("--port", type=int, default=1080)
+    try:
+        asyncio.run(serve(parser.parse_args()))
+    except KeyboardInterrupt:
+        pass

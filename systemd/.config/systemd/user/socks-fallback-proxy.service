@@ -1,0 +1,13 @@
+[Unit]
+Description=SOCKS5 proxy with direct fallback
+
+[Service]
+Type=exec
+Environment=SOCKS_FALLBACK_DIRECT_INTERFACE=wlan0
+EnvironmentFile=-%E/socks-fallback-proxy.env
+ExecStart=%h/.local/bin/socks-fallback-proxy --direct ${SOCKS_FALLBACK_DIRECT_INTERFACE}
+Restart=on-failure
+RestartSec=2s
+
+[Install]
+WantedBy=default.target
