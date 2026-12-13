@@ -146,8 +146,8 @@ automatic light/dark switching schedule.
 
 ## Stow Packages
 
-Each top-level directory (except `screens/`) is a stow package that mirrors
-`$HOME`. `install.sh` discovers and stows them automatically.
+Each top-level directory except `screens/` and `tools/` is a Stow package that
+mirrors `$HOME`. `install.sh` discovers and stows them automatically.
 
 | Package     | Stowed to                      | Contents                                                   |
 | ----------- | ------------------------------ | ---------------------------------------------------------- |
@@ -158,10 +158,81 @@ Each top-level directory (except `screens/`) is a stow package that mirrors
 | `starship/` | `~/.config/`                   | `starship.toml` — shell prompt config                      |
 | `mpv/`      | `~/.config/mpv/`               | MPV config                                                 |
 | `fusuma/`   | `~/.config/fusuma/`            | Touchpad gesture config                                    |
-| `systemd/`  | `~/.config/systemd/`           | User services (alist webdav mount)                         |
+| `systemd/`  | `~/.config/systemd/`           | Opt-in user services for mounts, theme watchers, proxy, and hardware |
 | `scripts/`  | `~/.local/bin/`               | User commands (bootstrap, alist-handler, plasma2telegram-watch, etc.) |
 | `desktop/`  | `~/.local/share/applications/` | XDG desktop entries                                        |
 | `konsave/`  | `~/.config/konsave/`           | Plasma-Round konsave profile                               |
+
+### AList mount
+
+Mounts your AList WebDAV storage at `~/Alist` so you can browse and edit remote
+files in Dolphin or from the terminal. Use `rclone config` to create a WebDAV
+remote named `Alist`, then enable the mount after stowing:
+
+```bash
+systemctl --user enable --now rclone-alist.service
+```
+
+Use the storage backend's trash. Desktop Trash does not work at the mount root.
+
+### GTK and Telegram theme watchers
+
+After stowing, enable the watchers you want:
+
+```bash
+systemctl --user enable --now gtk-hide-window-controls.service
+systemctl --user enable --now plasma2telegram-watch.service
+```
+
+The GTK watcher hides the GTK 3/4 titlebar buttons again after Plasma switches
+light or dark themes, without turning off Plasma's GTK theme sync. It needs
+Python, PyGObject, and `gsettings-desktop-schemas`.
+
+The Telegram watcher writes `plasma-auto.tdesktop-theme` in
+`${XDG_STATE_HOME:-$HOME/.local/state}/plasma2telegram/`. Apply it once in
+Telegram as described in [the watcher docs](tools/plasma2telegram/README.md).
+On an existing machine, disable the old `plasma2telegram-watch` entry in KDE
+Autostart before enabling the service so only one watcher runs.
+
+### SOCKS5 fallback proxy
+
+Use this if some sites won't connect through your Tailscale exit node. The
+proxy tries the exit node first and retries over your normal connection only
+if TCP can't connect. Sites reached directly see your normal public IP.
+
+Select a Tailscale exit node. If your direct interface isn't `wlan0`, find it
+with `ip -4 route show table main default` and set
+`SOCKS_FALLBACK_DIRECT_INTERFACE` in `~/.config/socks-fallback-proxy.env`.
+With Python 3.11 or later installed, run:
+
+```bash
+systemctl --user enable --now socks-fallback-proxy.service
+~/.local/bin/kde-socks-proxy
+```
+
+The second command configures KDE. Open a new zsh session for compatible CLI
+tools, or point other proxy-aware apps at `127.0.0.1:1080` (SOCKS5).
+
+### Optional hardware services
+
+These watch specific hardware. Create their environment files on machines where
+that hardware is connected; the files are not stored in Git.
+
+- **`c200-auto-zoom.service`** restores Anker C200 zoom when capture starts.
+  Set `C200_DEVICE` in `~/.config/c200-auto-zoom.env` to the stable
+  `/dev/v4l/by-id/` path for the camera's `video-index0` node. Requires
+  `pw-dump`, `v4l2-ctl`, and `fuser`.
+- **`usb-display-switch.service`** switches a shared monitor and the laptop
+  panel when its USB hub connects or disconnects. Set `USB_DISPLAY_MONITOR_SERIAL`
+  in `~/.config/usb-display-switch.env` using `ddcutil detect`.
+  Optional overrides: `USB_DISPLAY_HUB` (default `0bda:5423`),
+  `USB_DISPLAY_INTERNAL` (`eDP-1`), `USB_DISPLAY_EXTERNAL` (`HDMI-A-1`),
+  `USB_DISPLAY_LOCAL_INPUT` (`0x11`), and `USB_DISPLAY_OTHER_INPUT` (`0x1b`).
+  Check the connector names with `kscreen-doctor -o` and the monitor input
+  values with `ddcutil`. Try `usb-display-switch.py --dry-run` with those
+  values exported before enabling the service.
+
+Enable each configured service with `systemctl --user enable --now <unit>`.
 
 ## Bootstrap
 
