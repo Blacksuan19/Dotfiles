@@ -1,0 +1,23 @@
+[Unit]
+Description=Rclone mount AList WebDAV -> %h/Alist
+Wants=network-online.target
+After=network-online.target
+StartLimitIntervalSec=5min
+StartLimitBurst=3
+
+[Service]
+Type=notify
+ExecStartPre=/usr/bin/mkdir -p %h/Alist
+ExecStart=/usr/bin/rclone mount Alist: %h/Alist \
+  --vfs-cache-mode full \
+  --vfs-cache-max-size 10G \
+  --vfs-read-chunk-size 1M \
+  --vfs-cache-max-age 24h \
+  --dir-cache-time 5m
+ExecStop=/usr/bin/fusermount3 -u %h/Alist
+Restart=on-failure
+RestartSec=30s
+TimeoutStartSec=120s
+
+[Install]
+WantedBy=default.target
