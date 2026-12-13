@@ -8,7 +8,7 @@ alias paws="aws --profile personal"
 
 # modernaize
 alias cd="z"
-alias ls="exa --icons"
+alias ls="exa --icons auto"
 alias l="ls -lhF"
 alias du="dust"
 alias df="duf"
