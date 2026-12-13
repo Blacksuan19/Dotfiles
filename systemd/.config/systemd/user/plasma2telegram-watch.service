@@ -1,0 +1,12 @@
+[Unit]
+Description=Sync Telegram's theme with Plasma
+PartOf=graphical-session.target
+After=plasma-kded6.service
+
+[Service]
+ExecStart=%h/.local/bin/plasma2telegram-watch
+Restart=on-failure
+RestartSec=5s
+
+[Install]
+WantedBy=graphical-session.target

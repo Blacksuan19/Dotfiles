@@ -9,7 +9,7 @@ as the rest of the desktop.
 
 In this dotfiles repo, the implementation lives in this `tools/` directory while
 a small launcher command is exposed through Stow at
-[`scripts/.local/bin/plasma2telegram-watch`](/home/blacksuan19/.dotfiles/scripts/.local/bin/plasma2telegram-watch).
+[`scripts/.local/bin/plasma2telegram-watch`](../../scripts/.local/bin/plasma2telegram-watch).
 
 ## Features
 
@@ -42,13 +42,13 @@ theme.
 
 ## Files
 
-- [`plasma2telegram.py`](/home/blacksuan19/.dotfiles/tools/plasma2telegram/plasma2telegram.py)
+- [`plasma2telegram.py`](plasma2telegram.py)
   - main generator
-- [`material-template-dark.tdesktop-theme`](/home/blacksuan19/.dotfiles/tools/plasma2telegram/material-template-dark.tdesktop-theme)
+- [`material-template-dark.tdesktop-theme`](material-template-dark.tdesktop-theme)
   - dark-mode Telegram base template
-- [`material-template-light.tdesktop-theme`](/home/blacksuan19/.dotfiles/tools/plasma2telegram/material-template-light.tdesktop-theme)
+- [`material-template-light.tdesktop-theme`](material-template-light.tdesktop-theme)
   - light-mode Telegram base template
-- [`plasma2telegram-watch`](/home/blacksuan19/.dotfiles/scripts/.local/bin/plasma2telegram-watch)
+- [`plasma2telegram-watch`](../../scripts/.local/bin/plasma2telegram-watch)
   - user-facing launcher installed to `~/.local/bin`
 
 ## Preferred Usage
@@ -69,6 +69,11 @@ The launcher:
 
 This is the easiest way to run the tool because you do not need to know the repo
 location or pass template paths manually.
+
+For automatic startup with Plasma, enable `plasma2telegram-watch.service` with
+`systemctl --user enable --now plasma2telegram-watch.service`. Disable any old
+KDE Autostart entry for the same launcher first. Use either the service or the
+manual watcher, not both.
 
 ## Direct Usage
 
